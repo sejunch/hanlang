@@ -27,3 +27,5 @@ CLAUDE.md
 /runtime/runtime.s
 /runtime/runtime-window.s
 /hanc.new*
+/tools/base64tobyte
+/hanc.tmp.s

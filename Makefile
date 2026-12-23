@@ -12,41 +12,50 @@ RTFLAGS = -O2 -S -fno-asynchronous-unwind-tables
 
 all: hanc runtime/runtime.s runtime/runtime-window.s runtime/runtime-gpu.s runtime/runtime-sound.s runtime/runtime-debug.s
 
-hanc: bootstrap/hanc.s
-	$(CC) -no-pie bootstrap/hanc.s -o $@ -lm -lpthread
+# gcc 14 이상은 문자열 상수를 .base64 로 내는데 binutils 2.42 이하(Ubuntu 24.04 기본)의 as 는 모른다.
+# 어셈블리를 tools/base64tobyte 로 걸러 .byte 로 바꿔서, 옛 binutils 에서도 빌드되게 한다.
+B64 = tools/base64tobyte
+
+$(B64): tools/base64tobyte.c
+	$(CC) -O2 -o $@ tools/base64tobyte.c
+
+hanc: bootstrap/hanc.s $(B64)
+	./$(B64) < bootstrap/hanc.s > hanc.tmp.s
+	$(CC) -no-pie hanc.tmp.s -o $@ -lm -lpthread
+	rm -f hanc.tmp.s
 
 # 런타임: 어셈블리 몇 줄(helpers.s) + 한랭으로 짠 것(runtime/기본.han, hanc --모듈). C 는 없다.
 # 한랭 모듈 쪽은 컴파일러가 알아서 hm… / .L9억… 라벨을 써서 프로그램 라벨과 안 겹친다.
 # thread.c = 실패(예외)·스레드·스레드마다 따로인 칸 (한랭으로 못 짜는 setjmp·__thread·pthread). 늘 붙는다
-runtime/runtime.s: runtime/helpers.s runtime/기본.han runtime/thread.c hanc
+runtime/runtime.s: runtime/helpers.s runtime/기본.han runtime/thread.c hanc $(B64)
 	./hanc --모듈 runtime/기본.han > runtime/기본.s.tmp
-	$(CC) $(RTFLAGS) -o - runtime/thread.c | sed -e '/\.note\.GNU-stack/d' -e 's/\.L/.Lth/g' > runtime/thread.s.tmp
+	$(CC) $(RTFLAGS) -o - runtime/thread.c | sed -e '/\.note\.GNU-stack/d' -e 's/\.L/.Lth/g' | ./$(B64) > runtime/thread.s.tmp
 	cat runtime/helpers.s runtime/기본.s.tmp runtime/thread.s.tmp > $@
 	rm -f runtime/기본.s.tmp runtime/thread.s.tmp
 
 # 창 그리기 런타임 (X11 + Xft). 창을 쓰는 프로그램에만 붙는다.
-runtime/runtime-window.s: runtime/window.c
+runtime/runtime-window.s: runtime/window.c $(B64)
 	$(CC) $(RTFLAGS) -I/usr/include/freetype2 -o - runtime/window.c | \
-	  sed -e '/\.note\.GNU-stack/d' -e 's/\.L/.Lwn/g' > $@
+	  sed -e '/\.note\.GNU-stack/d' -e 's/\.L/.Lwn/g' | ./$(B64) > $@
 
 # GPU 런타임 (Vulkan). GPU의 돌리다 를 쓰는 프로그램에만 붙는다.
 # vulkan 헤더가 없으면 GPU 를 쓸 때 실행 오류만 내는 대체품(gpu_none.c)을 굽는다 — make 가 깨지지 않게
-runtime/runtime-gpu.s: runtime/gpu.c runtime/gpu_none.c
+runtime/runtime-gpu.s: runtime/gpu.c runtime/gpu_none.c $(B64)
 	{ $(CC) $(RTFLAGS) -o runtime/gpu.s.tmp runtime/gpu.c 2>/dev/null || \
 	  $(CC) $(RTFLAGS) -o runtime/gpu.s.tmp runtime/gpu_none.c; }
-	sed -e '/\.note\.GNU-stack/d' -e 's/\.L/.Lgp/g' runtime/gpu.s.tmp > $@
+	sed -e '/\.note\.GNU-stack/d' -e 's/\.L/.Lgp/g' runtime/gpu.s.tmp | ./$(B64) > $@
 	rm -f runtime/gpu.s.tmp
 
 # 소리 런타임 (ALSA). 소리내다 를 쓰는 프로그램에만 붙는다. alsa 헤더가 없으면 대체품(sound_none.c)
-runtime/runtime-sound.s: runtime/sound.c runtime/sound_none.c
+runtime/runtime-sound.s: runtime/sound.c runtime/sound_none.c $(B64)
 	{ $(CC) $(RTFLAGS) -o runtime/sound.s.tmp runtime/sound.c 2>/dev/null || \
 	  $(CC) $(RTFLAGS) -o runtime/sound.s.tmp runtime/sound_none.c; }
-	sed -e '/\.note\.GNU-stack/d' -e 's/\.L/.Lsn/g' runtime/sound.s.tmp > $@
+	sed -e '/\.note\.GNU-stack/d' -e 's/\.L/.Lsn/g' runtime/sound.s.tmp | ./$(B64) > $@
 	rm -f runtime/sound.s.tmp
 
 # 디버거 런타임 (hanc --디버그 로 컴파일한 프로그램에만 붙는다 — VS Code 디버거와 TCP 로 주고받음)
-runtime/runtime-debug.s: runtime/debug.c
-	$(CC) $(RTFLAGS) -o - runtime/debug.c | sed -e '/\.note\.GNU-stack/d' -e 's/\.L/.Ldb/g' > $@
+runtime/runtime-debug.s: runtime/debug.c $(B64)
+	$(CC) $(RTFLAGS) -o - runtime/debug.c | sed -e '/\.note\.GNU-stack/d' -e 's/\.L/.Ldb/g' | ./$(B64) > $@
 
 # 컴파일러 소스로 bootstrap/hanc.s 를 새로 만든다. 두 번 돌려서(새 컴파일러로 다시 컴파일)
 # 결과가 같은지(고정점)까지 확인한다 — 다르면 새 컴파일러가 자기 자신을 다르게 컴파일한다는 뜻.
@@ -78,7 +87,7 @@ uninstall:
 	rm -rf $(DESTDIR)$(PREFIX)/lib/hanlang
 
 clean:
-	rm -f hanc runtime/runtime.s runtime/runtime-window.s runtime/runtime-gpu.s runtime/runtime-sound.s runtime/runtime-debug.s
+	rm -f hanc runtime/runtime.s runtime/runtime-window.s runtime/runtime-gpu.s runtime/runtime-sound.s runtime/runtime-debug.s  tools/base64tobyte hanc.tmp.s
 
 # VS Code 확장: .vsix 만들고 설치 (editors/vscode/)
 vscode:

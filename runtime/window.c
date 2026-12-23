@@ -160,10 +160,71 @@ void __han_wimage(long *grid, long line) {
     XDestroyImage(im);                                 /* buf 도 같이 풀림 */
 }
 
-/* GPU 의 그려내다 가 쓰는 것: 지금 도화지 크기 (너비<<32 | 높이) */
+/* 그려내다 배율 (퍼센트, 10~100): GPU 는 도화지보다 작게 그리고, 올릴 때 쌍선형 보간으로 도화지 크기로 늘린다.
+ * 칸마다 하는 계산(광선추적·레이마칭)이 배율의 제곱만큼 준다 (50% 면 1/4). 창을 열기 전에 정해도 된다 */
+static int scalePct = 100;
+static void scaledDims(int *rw, int *rh) {
+    if (scalePct >= 100) { *rw = W; *rh = H; return; }
+    int w = (int)((long)W * scalePct / 100), h = (int)((long)H * scalePct / 100);
+    *rw = w < 1 ? 1 : w;
+    *rh = h < 1 ? 1 : h;
+}
+void __han_wsetscale(long pct, long line) {
+    if (pct < 10 || pct > 100) {
+        char m[160];
+        snprintf(m, sizeof m, "그리기배율은 10 부터 100 까지 (퍼센트) — %ld 는 안 됨", pct);
+        werr(line, m);
+    }
+    scalePct = (int)pct;
+}
+long __han_wgetscale(void) { return scalePct; }
+
+/* GPU 의 그려내다 가 쓰는 것: 그릴 크기 (너비<<32 | 높이) — 배율이 100 이 아니면 줄인 크기 */
 long __han_wdims(long line) {
     need(line);
-    return ((long)W << 32) | (long)H;
+    int rw, rh;
+    scaledDims(&rw, &rh);
+    return ((long)rw << 32) | (long)rh;
+}
+
+/* 작게 그린 sw×sh 칸들을 W×H 버퍼로 쌍선형 보간해 늘린다. 칸 가운데끼리 맞추고 가장자리는 끝 칸을 늘린다.
+ * 가중치는 0~256 고정소수점 (줄·칸마다 한 번만 셈) */
+static void upscale(unsigned int *dst, const int64_t *src, int sw, int sh) {
+    static int *xs, *xf, cap;
+    if (cap < W) {
+        free(xs); free(xf);
+        xs = malloc((size_t)W * sizeof *xs); xf = malloc((size_t)W * sizeof *xf);
+        cap = (xs && xf) ? W : 0;
+        if (!cap) return;
+    }
+    for (int x = 0; x < W; x++) {
+        long p = (((long)x * 2 + 1) * sw * 256) / ((long)W * 2) - 128;    /* (x + 0.5) * sw / W - 0.5, ×256 */
+        if (p < 0) p = 0;
+        int i = (int)(p >> 8);
+        if (i >= sw - 1) { xs[x] = sw - 1; xf[x] = 0; }
+        else { xs[x] = i; xf[x] = (int)(p & 255); }
+    }
+    for (int y = 0; y < H; y++) {
+        long p = (((long)y * 2 + 1) * sh * 256) / ((long)H * 2) - 128;
+        if (p < 0) p = 0;
+        int j = (int)(p >> 8), fy = (int)(p & 255);
+        if (j >= sh - 1) { j = sh - 1; fy = 0; }
+        const int64_t *r0 = src + (long)j * sw;
+        const int64_t *r1 = fy ? r0 + sw : r0;
+        unsigned int *out = dst + (long)y * W;
+        for (int x = 0; x < W; x++) {
+            int i = xs[x], fx = xf[x], i1 = fx ? i + 1 : i;
+            unsigned a = (unsigned)r0[i], b = (unsigned)r0[i1], c = (unsigned)r1[i], d = (unsigned)r1[i1];
+            unsigned px = 0;
+            for (int s = 0; s <= 16; s += 8) {
+                int ta = (a >> s) & 255, tb = (b >> s) & 255, tc = (c >> s) & 255, td = (d >> s) & 255;
+                int top = ta * 256 + (tb - ta) * fx, bot = tc * 256 + (td - tc) * fx;   /* ×256 */
+                int v = (top * 256 + (bot - top) * fy + 32768) >> 16;
+                px |= (unsigned)v << s;
+            }
+            out[x] = px;
+        }
+    }
 }
 
 /* 그려내다: GPU 가 칸마다 낸 0xRRGGBB(64비트 칸) 를 도화지 (0,0) 에 바로 — 한랭 목록·격자를 안 거친다.
@@ -181,6 +242,13 @@ void __han_wblit64(const int64_t *vals, long n, long line) {
         iw = W; ih = H;
     }
     unsigned int *buf = (unsigned int *)im->data;
+    int rw, rh;
+    scaledDims(&rw, &rh);
+    if ((rw != W || rh != H) && n >= (long)rw * rh) {  /* 배율: 작게 그린 걸 늘려서 */
+        upscale(buf, vals, rw, rh);
+        XPutImage(dpy, pm, gc, im, 0, 0, 0, 0, W, H);
+        return;
+    }
     long cnt = (long)W * H;
     if (n < cnt) cnt = n;
     for (long i = 0; i < cnt; i++) buf[i] = (unsigned int)(vals[i] & 0xFFFFFF);

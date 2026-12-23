@@ -13,6 +13,9 @@ export HAN_SOUND_OUT="$tmp/sound.raw"
 
 ok()   { pass=$((pass+1)); }
 bad()  { fail=$((fail+1)); echo "  실패: $1"; }
+# 그리기배율 시험: 8×4 도화지에 늘린 그림의 픽셀 (빨강 = 세로, 파랑 = 가로, 초록 = 가로 또는 $1)
+scaled_px() { for r in 0 32 96 128; do for c in 0 16 48 80 112 144 176 192; do printf '%s %s %s ' $r "${1:-$c}" $c; done; done; }
+ppm_px() { od -An -tu1 -v -j 11 "$HAN_SCREENSHOT" | tr -s ' \n' ' ' | sed 's/^ //'; }
 
 # 잘 돌아야 하는 것들 (종료코드 0)
 run_ok() {
@@ -109,6 +112,12 @@ if [ $HAS_X = 1 ]; then
     if ./hanc tests/t_win7.han -o "$tmp/tw7" 2>"$tmp/err" &&
        [ "$("$tmp/tw7")" = "$(printf '(0, 0)\n0\n3')" ]; then ok
     else bad "tests/t_win7.han"; sed 's/^/    /' "$tmp/err" | head -3; fi
+    # 그리기배율: 4×2 그림을 8×4 도화지로 쌍선형 보간해 늘림 (픽셀 값까지 본다) + 범위 밖 배율은 잡히는 실행 오류
+    if ./hanc tests/t_win8.han -o "$tmp/tw8" 2>"$tmp/err" &&
+       [ "$("$tmp/tw8")" = "$(printf '100\n(4, 2)\n50\n그리기배율은 10 부터 100 까지 (퍼센트) — 5 는 안 됨\n(8, 4)')" ] &&
+       [ "$(head -c 11 "$HAN_SCREENSHOT")" = "$(printf 'P6\n8 4\n255\n')" ] &&
+       [ "$(ppm_px)" = "$(scaled_px)" ]; then ok
+    else bad "tests/t_win8.han (그리기배율)"; sed 's/^/    /' "$tmp/err" | head -3; fi
     if ./hanc examples/게임/상자모으기.han -o "$tmp/game3" 2>"$tmp/err" &&
        [ "$(HAN_SEED=1 HAN_FRAMES=2 "$tmp/game3")" = "모은 상자: 0" ]; then ok
     else bad "examples/게임/상자모으기.han"; sed 's/^/    /' "$tmp/err" | head -3; fi
@@ -213,6 +222,11 @@ if ldconfig -p 2>/dev/null | grep -q 'libvulkan\.so' && ./hanc tests/t_gpu.han -
                [ "$("$tmp/tg4")" = "그림 완료" ] && cp "$HAN_SCREENSHOT" "$tmp/g4a.ppm" &&
                [ "$("$tmp/tg4" 목록)" = "그림 완료" ] && cmp -s "$HAN_SCREENSHOT" "$tmp/g4a.ppm"; then ok
             else bad "tests/t_gpu4.han (그려내다 그림이 돌리다 + 그림으로그리다 와 다름)"; sed 's/^/    /' "$tmp/err" | head -3; fi
+            # 그리기배율 50%: GPU 는 4×2 만 그리고 8×4 로 늘어남 (픽셀 값까지)
+            if ./hanc tests/t_gpu5.han -o "$tmp/tg5" 2>"$tmp/err" &&
+               [ "$("$tmp/tg5")" = "$(printf '(4, 2)\n그림 완료')" ] &&
+               [ "$(ppm_px)" = "$(scaled_px 0)" ]; then ok
+            else bad "tests/t_gpu5.han (그리기배율 그림이 다름)"; sed 's/^/    /' "$tmp/err" | head -3; fi
         fi
         if [ $HAS_X = 1 ]; then
             # GPU 레이 트레이싱 3D 게임: 몇 프레임 돌다 끝나는지
@@ -235,6 +249,10 @@ if ldconfig -p 2>/dev/null | grep -q 'libvulkan\.so' && ./hanc tests/t_gpu.han -
                    [ "$(head -c 13 "$HAN_SCREENSHOT")" = "$(printf 'P6\n64 36\n255\n')" ]; then ok
                 else bad "examples/GPU/광선추적.han ($m 비트)"; sed 's/^/    /' "$tmp/err" | head -3; fi
             done
+            # 같은 예제를 그리기배율 50% 로 (GPU 는 32×18 만, 도화지는 64×36)
+            if [ "$(HAN_FRAMES=2 "$tmp/gpurt" 32 64 36 50)" = "프레임 1개" ] &&
+               [ "$(head -c 13 "$HAN_SCREENSHOT")" = "$(printf 'P6\n64 36\n255\n')" ]; then ok
+            else bad "examples/GPU/광선추적.han (그리기배율 50)"; fi
             if ./hanc examples/GPU/만델브로.han -o "$tmp/mb" 2>"$tmp/err" &&
                [ "$(HAN_FRAMES=2 "$tmp/mb")" = "프레임 2개" ]; then ok
             else bad "examples/GPU/만델브로.han"; sed 's/^/    /' "$tmp/err" | head -3; fi
